@@ -441,7 +441,7 @@ jinbilianshao99/EAgentX-tf   （本仓库）
 
 ## 依赖的上游项目
 
-`assets/tf.exe` 随本仓库分发（`assets/tf.exe`）：
+`assets/tf.exe` 来自 [jinbilianshao99/tf](https://github.com/jinbilianshao99/tf)：
 
 | 项 | 值 |
 |---|---|
@@ -449,10 +449,10 @@ jinbilianshao99/EAgentX-tf   （本仓库）
 | 大小 | 219,136 字节 |
 | SHA-256 | E372E5D07B96D74CD7995577C30B18724C45FA03DBF2896A9819750E21CCD1A6 |
 | 依赖 | 仅 `KERNEL32.dll`（静态链接 CRT） |
-| 源码 | 随本仓库分发（`assets/tf.exe`） |
+| 源码 | [github.com/jinbilianshao99/tf](https://github.com/jinbilianshao99/tf) |
 | 许可证 | MIT |
 
-需要更新时：替换 `assets/tf.exe` 后重新构建即可（当前版本随仓库分发）。
+需要更新时：从 tf 仓库下载 `tf.exe`，替换 `assets/tf.exe`，重新构建即可。
 
 ---
 
@@ -461,7 +461,7 @@ jinbilianshao99/EAgentX-tf   （本仓库）
 本仓库基于 [YaoGaoChaoLe/EAgent](https://github.com/YaoGaoChaoLe/EAgent)（GPL-3.0）重写，
 按 **GPL-3.0** 发布，仅供学习交流，不提供任何担保。完整条款见 [LICENSE](LICENSE)。
 
-内置的 `tf.exe` 为 MIT 许可，随本仓库分发。
+内置的 `tf.exe` 为 MIT 许可，见 [tf 仓库](https://github.com/jinbilianshao99/tf)。
 
 原作声明同样适用：EAgent 不是反代、没有第三方中转、没有逆向 DeepSeek 网页，
 但**基于 CDP 自动化操控网页，同样违反了 [DeepSeek 用户协议](https://cdn.deepseek.com/policies/zh-CN/deepseek-terms-of-use.html)**，
