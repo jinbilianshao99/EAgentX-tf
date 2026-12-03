@@ -10,7 +10,7 @@
 | 项 | 值 |
 |---|---|
 | 版本 | **v1.0.11**（exe 文件属性、标题栏、状态栏、「关于」窗口四处一致） |
-| 作者 GitHub | [JinBiLianShao](https://github.com/JinBiLianShao/EAgentX-tf) |
+| 作者 GitHub | [jinbilianshao99](https://github.com/jinbilianshao99/EAgentX-tf) |
 | 联系邮箱 | 2013182991@qq.com |
 | 用途 | 仅供技术学习与交流 |
 
@@ -116,7 +116,7 @@ tf.exe 逐行写入磁盘
 ### 构建
 
 ```powershell
-git clone https://github.com/JinBiLianShao/EAgentX-tf.git
+git clone https://github.com/jinbilianshao99/EAgentX-tf.git
 cd EAgentX-tf
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 .\dist\EAgentX-tf.exe
@@ -430,7 +430,7 @@ YaoGaoChaoLe/EAgent  （易语言原作，GPL-3.0）
         ↓ C# 重写
 yrtnb666/EAgentX     （C# / .NET Framework 版）
         ↓ 集成 tf.exe
-JinBiLianShao/EAgentX-tf   （本仓库）
+jinbilianshao99/EAgentX-tf   （本仓库）
 ```
 
 - 核心思路、CDP 网页驱动方案、提示词结构源自 **YaoGaoChaoLe/EAgent**
@@ -441,7 +441,7 @@ JinBiLianShao/EAgentX-tf   （本仓库）
 
 ## 依赖的上游项目
 
-`assets/tf.exe` 来自 [JinBiLianShao/tf](https://github.com/JinBiLianShao/tf)：
+`assets/tf.exe` 随本仓库分发（`assets/tf.exe`）：
 
 | 项 | 值 |
 |---|---|
@@ -449,10 +449,10 @@ JinBiLianShao/EAgentX-tf   （本仓库）
 | 大小 | 219,136 字节 |
 | SHA-256 | E372E5D07B96D74CD7995577C30B18724C45FA03DBF2896A9819750E21CCD1A6 |
 | 依赖 | 仅 `KERNEL32.dll`（静态链接 CRT） |
-| 源码 | [github.com/JinBiLianShao/tf](https://github.com/JinBiLianShao/tf) |
+| 源码 | 随本仓库分发（`assets/tf.exe`） |
 | 许可证 | MIT |
 
-需要更新时：从 tf 仓库下载 `tf.exe`，替换 `assets/tf.exe`，重新构建即可。
+需要更新时：替换 `assets/tf.exe` 后重新构建即可（当前版本随仓库分发）。
 
 ---
 
@@ -461,7 +461,7 @@ JinBiLianShao/EAgentX-tf   （本仓库）
 本仓库基于 [YaoGaoChaoLe/EAgent](https://github.com/YaoGaoChaoLe/EAgent)（GPL-3.0）重写，
 按 **GPL-3.0** 发布，仅供学习交流，不提供任何担保。完整条款见 [LICENSE](LICENSE)。
 
-内置的 `tf.exe` 为 MIT 许可，见 [tf 仓库](https://github.com/JinBiLianShao/tf)。
+内置的 `tf.exe` 为 MIT 许可，随本仓库分发。
 
 原作声明同样适用：EAgent 不是反代、没有第三方中转、没有逆向 DeepSeek 网页，
 但**基于 CDP 自动化操控网页，同样违反了 [DeepSeek 用户协议](https://cdn.deepseek.com/policies/zh-CN/deepseek-terms-of-use.html)**，
