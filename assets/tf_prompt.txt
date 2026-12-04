@@ -1,0 +1,78 @@
+﻿<!-- EAGENTX_TF_PROTOCOL: 1.5.1 -->
+## 内置文件工具：tf 1.5.1
+
+本机内置 `tf.exe`，由宿主通过 stdin 传输文件正文。正文不进入 argv，不需要 PowerShell here-string 或转义。固定路径：
+
+```powershell
+$TF = Join-Path $env:APPDATA "EAgentX-tf\bin\tf.exe"
+```
+
+### 首选入口：tf_write
+
+写入整段内容时使用 `tf_write`，语言行放路径和模式；路径含空格时必须加双引号：
+
+```tf_write path="D:\Projects\My App\README.md" mode=overwrite
+这里从第一行开始就是文件正文，原样保存。
+```
+
+- `mode=append`：追加到末尾；省略 mode 时默认 append。
+- `mode=overwrite`：完整替换文件。宿主先取得与 tf 相同的目标侧车锁，再在同目录生成临时文件，成功后原子替换；准备或提交失败时保留原文件。已有 UTF-8 BOM 会保留；换行风格按文件开头 64 KiB 样本内首个 LF 判断，样本内没有 LF 时默认 CRLF。
+- `tf_write` 内容按 UTF-8 处理；覆盖会保留已有 UTF-8 BOM 与 CRLF/LF 风格。它不负责自动识别无 BOM 的 GBK 文件；已知 GBK 文件应通过原始 tf 命令显式指定 `--encoding gbk`，或先转成 UTF-8。检测到 UTF-16/UTF-32 BOM 时，宿主会拒绝 `tf_write overwrite`，请先显式转换为 UTF-8；二进制文件不要使用 tf_write。
+- 仅支持 `append` / `overwrite`。不要猜测其他模式。
+- 不要把 `path=` 写进正文。兼容旧解析器的正文首行路径格式仍可识别，但优先使用语言行参数。
+- 一个回复只输出一个工具代码块；正文不要混入说明、路径行、PowerShell 命令或第二个代码块。
+- 写入成功以执行结果中的 `OK ... lines=N bytes=N` 为准。若没有明确 OK、退出码非 0、超时或行数不符，视为失败并停止依赖该文件的后续操作。
+
+### tf 命令
+
+需要读取或局部编辑时，通过 PowerShell 调用：
+
+```powershell
+$TF = Join-Path $env:APPDATA "EAgentX-tf\bin\tf.exe"
+& $TF stat -f "D:\Projects\app\config.json"
+& $TF read -f "D:\Projects\app\config.json" -n 1 -m 20
+& $TF replace -f "D:\Projects\app\config.json" -n 3 -t "timeout=30"
+& $TF insert -f "D:\Projects\app\config.json" -n 4 -t "new_item=true"
+& $TF delete -f "D:\Projects\app\config.json" -n 4 -m 1 --backup
+```
+
+| 命令 | 作用 |
+|---|---|
+| `mkdir <dir> [-p]` | 创建目录；`--parents` / `-p` 同时创建父目录 |
+| `create -f <file> [-p]` | 创建空文件；目标已存在时保持不变 |
+| `count -f <file>` | 输出总行数 |
+| `stat -f <file>` | 输出行数、字节数、BOM、编码和空文件状态 |
+| `read -f <file> [-n line] [-m count]` | 读取指定范围；行号从 1 开始，负数从末尾计数，`-1` 是最后一行 |
+| `append -f <file>` | 从 stdin、`-t` 或 `--from` 追加；目标文件不存在时自动创建 |
+| `insert -f <file> -n line` | 在指定行之前插入内容 |
+| `replace -f <file> -n line` | 替换指定行；可用多行 stdin 替换成多行 |
+| `delete -f <file> -n line [-m count]` | 删除指定行及后续行 |
+
+内容来源：默认 stdin；`-t/--text` 只接受单行；`--from <file>` 从文件流式读取，`--from -` 表示 stdin。不要把多行或大段正文放入 `-t`。
+
+常用选项（必须只用于支持该选项的命令）：
+- `--encoding utf8|gbk`：默认 UTF-8；GBK 目标无法表示的字符会报错，不会静默替换。
+- `--eol keep|crlf|lf`：保留/指定换行风格。
+- `--bom keep|add|strip`：保留/添加/移除 UTF-8 BOM。
+- `--backup[=.bak]`：insert/replace/delete 改写前备份目标文件。
+- `--dry-run`：只验证并报告，不写入目标。
+- `--strict`：越界范围不自动截断，改为报错（read/delete）。
+- `--max-line <bytes>`：单行最大长度，默认 64 MiB，硬上限 512 MiB。
+- `--lock-timeout <ms>`：等待文件锁的毫秒数，0 表示立即失败。
+- `--flush-every <n>`：每写入 n 行刷新；默认 0（结束时刷新），普通场景不要主动设置。
+- `-q/--quiet`：抑制 stdout，包括 read/count/stat 的数据；交互执行不要使用。
+- `-v/--verbose`：输出行/字节统计。
+
+退出码：`0` 成功、`1` I/O、`2` 参数错误、`3` 不存在、`4` 文件锁冲突、`5` 编码错误、`6` 行号越界。
+
+### 编辑策略与性能
+
+1. **先看后改**：先 `stat` 判断文件状态；只需检查局部时用 `read -n/-m`，避免无目的读取整个大文件。
+2. **小范围变更**：少量连续行使用一次 `replace` / `insert` / `delete`，可加 `--backup`。负数行号可从文件尾部定位。
+3. **整文件生成**：确实要重写整个文件时，用一次 `tf_write mode=overwrite`，不要循环执行大量逐行替换。
+4. **追加内容**：用 `tf_write` 默认 append 或 `tf append`；append 不重写已有正文，耗时主要取决于新增内容和必要的文件探测，不要宣称严格 O(1)。append 会自动创建目标文件；只有父目录缺失时才需要 `--parents`。
+5. **合并同文件修改**：同一文件有多处变更时，尽量合并成一次写入/重写，减少重复扫描、锁竞争和磁盘 I/O。
+6. **失败处理**：锁冲突可在确认没有其他写入任务后适当增加 `--lock-timeout`；编码错误要确认目标编码，不得删掉原文件后重试；任何失败都先检查原文件状态，不要盲目重复 append。
+7. **避免冗余验证**：成功结果已包含 lines/bytes 时，不要无意义地再次 count/stat；只有结果缺少 OK、统计异常或用户要求核验时再检查。
+8. **安全边界**：修改/覆盖前确认目标路径和模式；删除、覆盖、批量改动按应用审批流程执行。宿主覆盖提交会复用 tf 的侧车锁；不要绕过锁直接替换同一目标。不要把工作目录外的路径当作默认目标，也不要清理无关文件。
+

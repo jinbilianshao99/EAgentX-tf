@@ -27,3 +27,14 @@ _*.ps1
 
 # IDE 配置
 .idea/
+
+# tf native build output
+/out/
+/vendor/tf/out/
+assets/tf.version
+
+# generated native tf binary (built and version-checked from vendor/tf)
+/assets/tf.exe
+tests/deep/ProviderDeep.exe
+tests/deep/UiCrashTest.exe
+tests/deep/report.txt

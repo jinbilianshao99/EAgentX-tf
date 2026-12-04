@@ -1,4 +1,4 @@
-# EAgentX-tf
+﻿# EAgentX-tf
 
 > **本项目是 [yrtnb666/EAgentX](https://github.com/yrtnb666/EAgentX) 的 fork**，原作又基于 [YaoGaoChaoLe/EAgent](https://github.com/YaoGaoChaoLe/EAgent)（易语言，GPL-3.0）。
 > 本 fork 只做一件事：**把文件创建 / 写入 / 逐行改写从 PowerShell 里剥离出来，交给内置的 `tf.exe` 行编辑器**，彻底绕开 PowerShell 的字数限制。
@@ -9,7 +9,7 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | **v1.0.11**（exe 文件属性、标题栏、状态栏、「关于」窗口四处一致） |
+| 版本 | **v1.0.14**（exe 文件属性、标题栏、状态栏、「关于」窗口四处一致） |
 | 作者 GitHub | [jinbilianshao99](https://github.com/jinbilianshao99/EAgentX-tf) |
 | 联系邮箱 | 2013182991@qq.com |
 | 用途 | 仅供技术学习与交流 |
@@ -47,7 +47,7 @@ $t = @'
 
 ### 本 fork 的做法
 
-内置一个用 C++17 写的单文件行编辑器 `tf.exe`（214 KB，静态链接，只依赖 `KERNEL32.dll`），并给模型两个入口：
+内置用 C++17 编写的 Windows 行编辑器 `tf.exe`（当前版本 **1.5.1**），并给模型两个入口。tf 上游源码完整收录在 `vendor/tf/`，构建时从源码生成可执行文件，不再依赖手工替换旧二进制。
 
 | 入口 | 用途 | 受 4000 字符限制？ |
 |---|---|---|
@@ -76,11 +76,14 @@ tf.exe 逐行写入磁盘
 | `src/Core/CommandParser.cs` | 识别 `tf_write` 代码块；语言行支持 `path=` / `mode=` 参数 |
 | `src/Core/ParsedCommand.cs` | 新增 `ToolKind.FileWrite` 与两个字段 |
 | `src/Core/AgentSession.cs` | 新增 FileWrite 执行分支（含审批） |
-| `src/Core/PromptBuilder.cs` | 新增 `FileWriteMissingPath()`，`KindName` 支持 FileWrite |
-| `assets/eagent_prompt.txt` | 新增「工具1b：tf_write」章节与 tf 命令速查 |
-| `assets/tf.exe` | **新增**。内嵌的行编辑器本体 |
-| `build.ps1` / `EAgentX-tf.csproj` | 把 `assets/tf.exe` 打成嵌入资源 |
-| `src/SelfTest.cs` | 新增 5 项 tf 相关自检 |
+| `src/Core/PromptBuilder.cs` | 统一加载 tf 提示词；内置/自定义提示词共用同一份协议 |
+| `assets/eagent_prompt.txt` | EAgent 工具协议骨架，引用独立 tf 规范资源 |
+| `assets/tf_prompt.txt` | **唯一 tf 1.5.1 提示词规范**：命令、参数、退出码、性能和写入协议 |
+| `vendor/tf/` | tf 1.5.1 完整 CMake/C++17 源码及上游测试 |
+| `tools/build_tf.ps1` | 构建 tf、校验版本并更新嵌入资源 |
+| `assets/tf.exe` | 构建生成的内嵌 Windows 行编辑器（不随源码包分发） |
+| `build.ps1` / `EAgentX-tf.csproj` | 构建时确保 tf 版本正确，再嵌入 exe 和提示词资源 |
+| `src/SelfTest.cs` | tf 版本、覆盖保护、行数语义及提示词同步自检 |
 
 **完全向后兼容**：原有的 `powershell_tool` 路径一字未动，模型不用 tf 也能照常工作。
 
@@ -107,10 +110,19 @@ tf.exe 逐行写入磁盘
 - **口语化人设**：把内置提示词开头那句「从现在开始，必须完全遵循以下规则…」换成十套口语化说法（同事搭话、别端着、说人话办实事等）。
 - **按会话随机抽**：每次新建会话从十套里随机抽一套，整个会话内保持一致；变体库在 `assets/prompt_personas.txt`。
 - **回喂文案多态**：执行结果、催继续、命令不完整、拒绝执行等回喂文案各有多个版本随机取，避免每轮同一句模板。
-- **协议骨架不动**：代码块标记、识别头尾、`[TASK_DONE]` / `[NEED_INPUT]`、五个工具定义、硬性规则、占位符全部原样保留——这些是宿主解析器契约，改了工具就失效。
+- **协议骨架与 tf 规范分离**：EAgent 的工具代码块标记仍由 `assets/eagent_prompt.txt` 定义；tf 命令、模式、退出码和性能策略集中在 `assets/tf_prompt.txt`，避免多个位置各写一份逐渐过期。用户自定义系统提示词也会自动补入当前 tf 规范。
 - **发送节奏随机**：`NextIntervalMs()` 从整数秒均匀随机改为毫秒级连续抖动，默认由固定 3 秒改为 **2–7 秒随机**；仍叠加在上次回答结束之后。设置里可改下限/上限。
 
 > 说明：这些改动只让发出的文本与节奏不再千篇一律。平台风控主要看浏览器指纹 / CDP 特征 / 账号行为，本项目本身是 CDP 网页自动化（见下方协议风险声明），改提示词不构成规避检测的保证。
+## tf 集成设计与性能策略
+
+- **提示词单一来源**：EAgent 工具定义保留在 `assets/eagent_prompt.txt`；tf 命令、参数、退出码、性能和写入协议集中在 `assets/tf_prompt.txt`。内置提示词和用户自定义提示词都会注入这份规范。
+- **覆盖写入事务**：`tf_write mode=overwrite` 与 tf 原生命令共用同名侧车锁；在锁内探测原文件 UTF-8 BOM/CRLF/LF 格式，在目标同目录生成完整临时文件，只有写入成功后才原子替换；生成失败或提交失败时不会先清空原文件。
+- **追加与局部编辑**：`tf_write` 使用 UTF-8；覆盖会保留已有 UTF-8 BOM 和 CRLF/LF 风格；遇到 UTF-16/UTF-32 BOM 会拒绝隐式覆盖。无 BOM 的 GBK 文件不能仅凭字节可靠自动识别，需用原始 tf 命令显式指定 `--encoding gbk`。二进制文件不要使用 tf_write。append 不重写既有文件内容，耗时主要由新增内容、文件探测和刷新策略决定；小范围变更优先用一次 insert/replace/delete，避免多轮扫描。
+- **进程管道**：stdout/stderr 在发送 stdin 前并发排空，避免大输入/大输出时相互等待；每个输出流有固定捕获上限，保留头尾用于诊断，剩余输出继续排空但不缓存。
+- **版本防漂移**：内嵌资源按 SHA-256 校验释放；构建时必须确认 `tf --version` 为 1.5.1；自检拒绝旧版二进制。
+- **提示词工程化**：移除强制压制拒绝/安全说明的旧规则、固定 A/B/C 等待式规划和全盘默认访问倾向；改为尊重平台安全要求、按项目范围工作、信息充分时自主推进。
+
 ## 快速开始
 
 ### 构建
@@ -122,9 +134,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 .\dist\EAgentX-tf.exe
 ```
 
-构建产物 `dist\EAgentX-tf.exe` 约 **843 KB**（比原版多约 214 KB，就是内嵌的 tf.exe）。
+构建前会先检查 `assets\tf.exe` 是否为 **tf 1.5.1**；旧版或损坏时，自动从 `vendor\tf` 使用 CMake + Ninja 重新构建并校验，再把二进制嵌入 EAgentX。产物大小取决于 C# 编译器、C++ 工具链和资源版本，不再在文档中写死旧版体积。
 
-前置条件：Windows 自带 `.NET Framework 4.x`。不需要装 Visual Studio、不需要 NuGet、不需要联网。
+前置条件：
+- Windows 10/11、Windows PowerShell 5.1、.NET Framework 4.8。
+- CMake 3.21+、Ninja。
+- 一个 C++17 Windows 工具链：Visual Studio Build Tools 的 MSVC（推荐），或 MinGW-w64 GCC。
+- C# 编译器：优先使用系统 .NET Framework csc / Visual Studio Roslyn；缺少时 `build.ps1` 可按原逻辑下载 Roslyn Toolset。
+
+不要求使用 Visual Studio IDE。CLion、VS Code 或终端均可；使用 MSVC 时，需要从 Developer PowerShell/Developer Command Prompt 启动构建，确保 `cl.exe` 在 PATH 中。使用 MinGW 时确保 `g++.exe` 在 PATH 中。
 
 ### 验证
 
@@ -132,7 +150,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 .\dist\EAgentX-tf.exe --selftest
 ```
 
-应看到 **通过 32 项，失败 0 项**，其中 5 项与 tf 相关：
+### 打包源码
+
+源码包不携带由本机工具链生成的 `assets\tf.exe`，防止旧 PE 文件混入发布；构建时会从 `vendor\tf` 自动生成并校验。需要制作干净源码包时：
+
+```powershell
+python .\tools\package_source.py
+```
+
+默认输出到 `dist\EAgentX-tf-source.zip`；会保留技能资源和文档图片，并排除 IDE 状态、构建缓存、测试二进制和日志。
+
+当前自检包含 **39 项**（以运行时输出为准），其中包含内嵌 tf 版本、长内容写入、局部改写、非法模式保护、行数语义和提示词规范注入等检查。
 
 ```
 [PASS] tf · 内嵌 exe 释放
@@ -150,7 +178,7 @@ tf.exe 会在第一次使用时自动从 exe 内嵌资源释放到：
 %APPDATA%\EAgentX-tf\bin\tf.exe
 ```
 
-用户**不需要**单独安装或下载。该文件约 214 KB，只在首次运行时写一次。
+用户**不需要**单独安装或下载。宿主按内嵌资源 SHA-256 检查版本；首次启动释放到该目录，后续版本变化时用同目录临时文件校验后原子替换。
 
 ---
 
@@ -158,21 +186,21 @@ tf.exe 会在第一次使用时自动从 exe 内嵌资源释放到：
 
 ### 语法
 
-```
-```tf_write path=<绝对路径> [mode=overwrite]
+```text
+```tf_write path="D:\Projects\My App\README.md" mode=overwrite
 （这里就是文件内容，原样写入，不做任何转义）
 ```
 ```
 
 | 参数 | 必填 | 默认 | 说明 |
 |---|---|---|---|
-| `path=` | 是 | — | 目标文件的绝对路径。父目录不存在会自动创建 |
+| `path=` | 是 | — | 目标文件路径；推荐绝对路径。宿主 tf_write 会创建缺失的父目录 |
 | `mode=` | 否 | `append` | `append` 追加到末尾；`overwrite` 覆盖整个文件 |
 
 ### 示例一：追加
 
 ```
-```tf_write path=D:\proj\notes.txt
+```tf_write path="D:\proj\notes.txt"
 第一行
 第二行
 ```
@@ -181,7 +209,7 @@ tf.exe 会在第一次使用时自动从 exe 内嵌资源释放到：
 ### 示例二：覆盖
 
 ```
-```tf_write path=D:\proj\app.py mode=overwrite
+```tf_write path="D:\proj\app.py" mode=overwrite
 def main():
     print("hello")
 
@@ -193,7 +221,7 @@ if __name__ == "__main__":
 ### 示例三：写 HTML（含各种危险字符也没事）
 
 ```
-```tf_write path=D:\proj\page.html mode=overwrite
+```tf_write path="D:\proj\page.html" mode=overwrite
 <!DOCTYPE html>
 <html>
 <script>
@@ -223,11 +251,11 @@ $TF = Join-Path $env:APPDATA "EAgentX-tf\bin\tf.exe"
 
 | 命令 | 作用 |
 |---|---|
-| `& $TF mkdir <目录> --parents` | 建目录（多级、幂等） |
-| `& $TF create -f <文件> --parents` | 建空文件（幂等） |
+| `& $TF mkdir <目录>` | 创建末级目录；需要创建多级父目录时加 `--parents` |
+| `& $TF create -f <文件> --parents` | 建空文件（幂等；`--parents` 创建父目录） |
 | `& $TF count -f <文件>` | 输出行数 |
 | `& $TF read -f <文件> -n <行> -m <数>` | 读若干行 |
-| `& $TF append -f <文件> --from <内容文件>` | 从文件追加 |
+| `& $TF append -f <文件> --from <内容文件>` | 从文件追加；目标文件不存在时自动创建 |
 | `& $TF insert -f <文件> -n <行> -t "<内容>"` | 在第 n 行前插入 |
 | `& $TF replace -f <文件> -n <行> -t "<新内容>"` | 改写第 n 行 |
 | `& $TF delete -f <文件> -n <行> [-m <数>]` | 删除，`-n -1` 表示最后一行 |
@@ -343,10 +371,14 @@ $content | & $TF append -f D:\a.txt
 ```
 EAgentX-tf\
 ├── assets\
-│   ├── eagent_prompt.txt    系统提示词（已加入 tf_write 说明）
-│   ├── skill_zip.zip        26 个技能的内嵌包
-│   └── tf.exe               行编辑器本体（内嵌进 exe）
-├── build.ps1                一键构建
+│   ├── eagent_prompt.txt    EAgent 工具提示词骨架
+│   ├── tf_prompt.txt        tf 1.5.1 唯一命令/策略规范
+│   ├── tf.exe               构建生成的内嵌 tf 1.5.1
+│   ├── tf.version           版本 / 二进制哈希 / 源码指纹（构建后生成）
+│   └── skill_zip.zip        26 个技能的内嵌包
+├── build.ps1                一键构建 EAgentX 与内嵌 tf
+├── tools\build_tf.ps1      从 vendor\tf 构建并更新 tf.exe
+├── vendor\tf\             tf 1.5.1 C++17/CMake 源码与上游测试
 ├── EAgentX-tf.csproj
 ├── docs\                    截图与设计文档
 │   └── shots\               界面截图（Before / After，浅色与深色）
@@ -364,9 +396,11 @@ EAgentX-tf\
 │   ├── Ui\                      WinForms 界面
 │   ├── Util\                    配置 / 日志 / JSON
 │   │   └── AppInfo.cs           版本 / 作者 / 邮箱 / 免责声明（唯一来源）
-│   └── SelfTest.cs              自检（32 项）
+│   └── SelfTest.cs              自检（39 项）
 ├── tests\deep\                 反射式深度验证（人设随机性 + 随机间隔）
 └── tools\
+    ├── build_tf.ps1           构建并校验内嵌 tf 1.5.1
+    ├── package_source.py      干净源码包生成器
     └── shoot\                   进程内截图（DrawToBitmap，无需真实桌面）
 ```
 
@@ -375,14 +409,14 @@ EAgentX-tf\
 ## 自检与回归
 
 ```powershell
-# 全量自检（32 项）
+# 全量自检（39 项）
 .\dist\EAgentX-tf.exe --selftest
 
 # 只看报告文件
 Get-Content .\dist\selftest.log
 ```
 
-tf 相关的 5 项覆盖：资源释放、超 4000 字符写入、here-string 危险片段、改写删除、端到端闭环。
+tf 相关检查覆盖：版本校验、追加自动建文件、超大输出捕获、超 4000 字符写入、局部改写、非法模式不触碰原文件、覆盖写入和提示词协议同步。
 
 ---
 
@@ -395,7 +429,7 @@ tf 相关的 5 项覆盖：资源释放、超 4000 字符写入、here-string �
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\deep\run.ps1
 ```
 
-报告写到 `tests\deep\report.txt`。v1.0.11 的结果：**通过 66 项，失败 0 项**。
+报告写到 `tests\deep\report.txt`。v1.0.11 的历史结果：**通过 66 项，失败 0 项**；这不是当前版本的运行结果。
 
 | 检验 | 方法 | 结果 |
 |---|---|---|
@@ -441,18 +475,9 @@ jinbilianshao99/EAgentX-tf   （本仓库）
 
 ## 依赖的上游项目
 
-`assets/tf.exe` 来自 [jinbilianshao99/tf](https://github.com/jinbilianshao99/tf)：
+`assets/tf.exe` 的源代码来自 [jinbilianshao99/tf](https://github.com/jinbilianshao99/tf)，当前集成版本为 **tf 1.5.1**，许可证为 MIT。
 
-| 项 | 值 |
-|---|---|
-| 版本 | tf 1.2.0 |
-| 大小 | 219,136 字节 |
-| SHA-256 | E372E5D07B96D74CD7995577C30B18724C45FA03DBF2896A9819750E21CCD1A6 |
-| 依赖 | 仅 `KERNEL32.dll`（静态链接 CRT） |
-| 源码 | [github.com/jinbilianshao99/tf](https://github.com/jinbilianshao99/tf) |
-| 许可证 | MIT |
-
-需要更新时：从 tf 仓库下载 `tf.exe`，替换 `assets/tf.exe`，重新构建即可。
+上游 C++17 源码固定收录在 `vendor/tf/`；`tools/build_tf.ps1` 负责本机编译、执行 `--version` 校验并更新 `assets/tf.exe`，`build.ps1` 和 MSBuild 项目构建会自动调用它。`assets/tf.version` 记录版本、二进制 SHA-256 和源码指纹；即使版本号不变，只要上游源码变化也会触发重建。不要手动把旧版二进制覆盖回 `assets/tf.exe`。依赖 DLL、二进制体积和哈希均以本机实际构建产物为准，不沿用 1.2.0 时期的数据。
 
 ---
 

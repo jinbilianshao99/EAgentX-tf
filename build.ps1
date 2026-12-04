@@ -1,9 +1,10 @@
-﻿<#
+<#
     一键编译 EAgentX（.NET Framework / WinForms，无 NuGet 运行时依赖）
     用法:
         powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
         powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -NoDownload
         powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Csc "C:\path\to\csc.exe"
+        powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -TfCxxCompiler "C:\path\to\g++.exe"
 
     编译器查找顺序:
         1. -Csc 参数
@@ -20,6 +21,7 @@
 [CmdletBinding()]
 param(
     [string]$Csc,
+    [string]$TfCxxCompiler,
     [switch]$NoDownload,
     [string]$Configuration = "Release"
 )
@@ -146,12 +148,24 @@ if (-not (Test-Path $skillsZip)) { throw "缺少 assets\skill_zip.zip（26 个�
 $promptFile = Join-Path $root "assets\eagent_prompt.txt"
 if (-not (Test-Path $promptFile)) { throw "缺少 assets\eagent_prompt.txt（EAgent 内置提示词）" }
 $tfExe = Join-Path $root "assets\tf.exe"
-if (-not (Test-Path $tfExe)) { throw "缺少 assets\tf.exe（tf 行编辑器，用于绕开 PowerShell 字数限制）" }
+$tfBuildScript = Join-Path $root "tools\build_tf.ps1"
+if (-not (Test-Path $tfBuildScript)) { throw "缺少 tools\build_tf.ps1（用于构建内嵌 tf 1.5.1）" }
+$tfBuildArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $tfBuildScript)
+if ($TfCxxCompiler) { $tfBuildArgs += @("-CxxCompiler", $TfCxxCompiler) }
+Write-Step "检查并更新内嵌 tf 1.5.1"
+& powershell @tfBuildArgs
+if ($LASTEXITCODE -ne 0) { throw "tf 1.5.1 构建/校验失败（exit $LASTEXITCODE）" }
+if (-not (Test-Path $tfExe)) { throw "缺少 assets\tf.exe" }
+$tfVersion = (& $tfExe --version 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $tfVersion -ne "tf 1.5.1") { throw "内嵌 tf 版本必须为 1.5.1，当前为: $tfVersion" }
+$tfPrompt = Join-Path $root "assets\tf_prompt.txt"
+if (-not (Test-Path $tfPrompt)) { throw "缺少 assets\tf_prompt.txt（tf 1.5.1 提示词规范）" }
 $resources = @(
     "/resource:" + $skillsZip + ",skills.zip"
     "/resource:" + $promptFile + ",eagent_prompt.txt"
     "/resource:" + (Join-Path $root "assets\prompt_personas.txt") + ",prompt_personas.txt"
     "/resource:" + $tfExe + ",tf.exe"
+    "/resource:" + $tfPrompt + ",tf_prompt.txt"
 )
 
 $files = Get-ChildItem -Path $srcDir -Recurse -Filter *.cs |

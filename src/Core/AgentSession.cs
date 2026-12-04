@@ -38,42 +38,20 @@ namespace EAgentX.Core
 		private static readonly object RngGate = new object();
 
 		/// <summary>
-		/// 按 tf 的行数口径统计文本：LF 数 +（末尾不是 LF 时的最后一行）。
-		/// CRLF 作为一个换行处理；不会把正文中的字母 n/r 当成分隔符。
+		/// 按 tf 1.5.1 的 LF 行数口径统计：LF 数 +（末尾不是 LF 时的最后一行）。
+		/// CRLF 只计一个 LF；独立 CR 是正文，不是换行符。
 		/// </summary>
 		internal static int CountTfLines(string content)
 		{
-			if (string.IsNullOrEmpty(content))
-			{
-				return 0;
-			}
-
+			if (string.IsNullOrEmpty(content)) return 0;
 			int lines = 0;
-			bool lastWasLf = false;
 			for (int i = 0; i < content.Length; i++)
 			{
-				char ch = content[i];
-				if (ch == '\r')
-				{
-					continue;
-				}
-				if (ch == '\n')
-				{
-					lines++;
-					lastWasLf = true;
-				}
-				else
-				{
-					lastWasLf = false;
-				}
+				if (content[i] == '\n') lines++;
 			}
-			if (!lastWasLf)
-			{
-				lines++;
-			}
+			if (content[content.Length - 1] != '\n') lines++;
 			return lines;
 		}
-
 		/// <summary>测试版：本次任务要随消息一起发送的附件（截图/上传）。</summary>
 		private string[] PendingAttachments;
 
@@ -165,7 +143,7 @@ namespace EAgentX.Core
 			}
 			Raise(UserMessage, task);
 			WriteLine("## 用户\r\n\r\n" + task + "\r\n");
-			string outbound = (HasRun ? ("【新任务】\r\n" + task + "\r\n\r\n（继续遵守之前的格式：每条回复只给一个工具代码块，通常是 ```powershell；块里可以写多条语句；完成后输出 [TASK_DONE]。）") : PromptBuilder.FirstTask(S, task));
+			string outbound = (HasRun ? ("【新任务】\r\n" + task + "\r\n\r\n（继续遵守之前的格式：每条回复只给一个工具代码块；系统命令使用 ```powershell_tool，文件正文使用 ```tf_write；完成后输出 [TASK_DONE]。）") : PromptBuilder.FirstTask(S, task));
 			HasRun = true;
 			ContinueNudges = 0;
 			PendingAttachments = null;
@@ -223,7 +201,15 @@ namespace EAgentX.Core
 						continue;
 					}
 					string content = parsed.ToolPayload ?? "";
-					string mode = (parsed.FileWriteMode == null) ? "append" : parsed.FileWriteMode;
+					string mode = (parsed.FileWriteMode == null) ? "append" : parsed.FileWriteMode.Trim().ToLowerInvariant();
+					if (mode != "append" && mode != "overwrite")
+					{
+						string invalidMode = "tf_write mode 仅支持 append 或 overwrite，收到：" + mode;
+						WriteLine("## 系统\r\n\r\n" + invalidMode + "\r\n");
+						Raise(StateChanged, "tf_write 模式无效，已要求模型修正");
+						outbound = invalidMode + "。请修正语言行的 mode= 参数后重新输出完整文件内容。";
+						continue;
+					}
 					if (ApproveHandler != null && !ApproveHandler("【写入文件】" + target + "（" + mode + "，" + content.Length + " 字符）"))
 					{
 						WriteLine("## 审批\r\n\r\n用户拒绝写入 " + target + "。\r\n");
@@ -282,7 +268,7 @@ namespace EAgentX.Core
 					{
 						Raise(StateChanged, "扩展工具已在设置里关闭，已把结果告知模型");
 						WriteLine("## 系统\r\n\r\n扩展工具已关闭，拒绝执行：" + toolName + "\r\n");
-						outbound = "【工具已关闭】设置里关闭了截图 / 上传 / 鼠标 / 键盘，只能用 PowerShell 完成任务。请改用 ```powershell_tool 代码块，或输出 [TASK_DONE] 结束。";
+						outbound = "【工具已关闭】设置里关闭了截图 / 上传 / 鼠标 / 键盘；PowerShell 与 tf_write 文件工具仍可使用。请改用 ```powershell_tool 或 ```tf_write，或输出 [TASK_DONE] 结束。";
 						continue;
 					}
 					string payload = (parsed.ToolPayload == null) ? "" : parsed.ToolPayload;

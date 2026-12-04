@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -351,6 +351,7 @@ namespace EAgentX
 				Assert(AgentSession.CountTfLines(body) == 3, "CRLF + final unterminated line should be 3");
 				Assert(AgentSession.CountTfLines("one\ntwo\n") == 2, "trailing LF should not create an extra line");
 				Assert(AgentSession.CountTfLines("one\r\ntwo\r\nthree") == 3, "CRLF line count mismatch");
+				Assert(AgentSession.CountTfLines("one\n\r") == 2, "standalone CR after LF is content on a second line");
 				Assert(AgentSession.CountTfLines("") == 0, "empty payload should have 0 lines");
 			});
 
@@ -415,7 +416,7 @@ namespace EAgentX
 				Assert(File.Exists(exe), "tf.exe 不存在: " + exe);
 				RunResult version = TfRunner.Run(new string[] { "--version" }, null, null, 20);
 				Assert(version.ExitCode == 0, "tf --version 失败: " + version.Output);
-				Assert(version.Output.IndexOf("tf 1.", StringComparison.Ordinal) >= 0, "版本号异常: " + version.Output);
+				Assert(version.Output.Trim() == "tf 1.5.1", "内嵌 tf 版本不是 1.5.1: " + version.Output);
 			});
 
 			r.Check("tf · 写入超过 4000 字符（无 here-string、无转义）", delegate
@@ -468,6 +469,124 @@ namespace EAgentX
 				{
 					try { Directory.Delete(dir, true); } catch { }
 				}
+			});
+
+			r.Check("tf · append 自动创建目标与父目录", delegate
+			{
+				string dir = Path.Combine(Path.GetTempPath(), "eagentx-tf-append-" + Guid.NewGuid().ToString("N"));
+				string file = Path.Combine(dir, "nested", "new.txt");
+				try
+				{
+					RunResult append = TfRunner.WriteFile(file, "created\r\n", "append", dir, 30);
+					Assert(append.ExitCode == 0, "append 创建失败: " + append.Output);
+					Assert(File.Exists(file), "append 没有创建目标文件");
+					Assert(File.ReadAllText(file, Encoding.UTF8) == "created\r\n", "append 内容不一致");
+				}
+				finally { try { Directory.Delete(dir, true); } catch { } }
+			});
+
+			r.Check("tf_write · 覆盖保留 UTF-8 BOM 与 LF 换行", delegate
+			{
+				string dir = Path.Combine(Path.GetTempPath(), "eagentx-tf-format-" + Guid.NewGuid().ToString("N"));
+				Directory.CreateDirectory(dir);
+				string file = Path.Combine(dir, "format.txt");
+				try
+				{
+					byte[] preamble = Encoding.UTF8.GetPreamble();
+					byte[] body = Encoding.UTF8.GetBytes("old-one\nold-two\n");
+					byte[] original = new byte[preamble.Length + body.Length];
+					Buffer.BlockCopy(preamble, 0, original, 0, preamble.Length);
+					Buffer.BlockCopy(body, 0, original, preamble.Length, body.Length);
+					File.WriteAllBytes(file, original);
+					RunResult write = TfRunner.WriteFile(file, "new-one\nnew-two\n", "overwrite", dir, 30);
+					Assert(write.ExitCode == 0, "格式覆盖失败: " + write.Output);
+					byte[] saved = File.ReadAllBytes(file);
+					Assert(saved.Length >= 3 && saved[0] == 0xEF && saved[1] == 0xBB && saved[2] == 0xBF, "覆盖丢失 UTF-8 BOM");
+					string text = Encoding.UTF8.GetString(saved, 3, saved.Length - 3);
+					Assert(text == "new-one\nnew-two\n", "覆盖未保留 LF 换行: " + text.Replace("\n", "<LF>").Replace("\r", "<CR>"));
+				}
+				finally { try { Directory.Delete(dir, true); } catch { } }
+			});
+
+			r.Check("tf_write · 覆盖提交遵循 tf 侧车锁", delegate
+			{
+				string dir = Path.Combine(Path.GetTempPath(), "eagentx-tf-lock-" + Guid.NewGuid().ToString("N"));
+				Directory.CreateDirectory(dir);
+				string file = Path.Combine(dir, "locked.txt");
+				string lockPath = Path.Combine(dir, ".locked.txt.tf.lock");
+				File.WriteAllText(file, "before\r\n", new UTF8Encoding(false));
+				FileStream held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+				try
+				{
+					Task release = Task.Factory.StartNew(delegate
+					{
+						Thread.Sleep(300);
+						held.Dispose();
+					});
+					RunResult write = TfRunner.WriteFile(file, "after\r\n", "overwrite", dir, 30);
+					release.Wait();
+					Assert(write.ExitCode == 0, "等待侧车锁后覆盖失败: " + write.Output);
+					Assert(File.ReadAllText(file, Encoding.UTF8) == "after\r\n", "锁释放后没有提交新内容");
+				}
+				finally
+				{
+					try { held.Dispose(); } catch { }
+					try { if (File.Exists(lockPath)) File.Delete(lockPath); } catch { }
+					try { Directory.Delete(dir, true); } catch { }
+				}
+			});
+
+			r.Check("tf · 大输出捕获有上限且保留头尾", delegate
+			{
+				string dir = Path.Combine(Path.GetTempPath(), "eagentx-tf-output-" + Guid.NewGuid().ToString("N"));
+				Directory.CreateDirectory(dir);
+				string file = Path.Combine(dir, "large-read.txt");
+				try
+				{
+					StringBuilder body = new StringBuilder();
+					for (int i = 0; i < 7000; i++)
+						body.Append("line-").Append(i.ToString("D5")).Append('-').Append(new string('x', 96)).Append('\n');
+					RunResult write = TfRunner.WriteFile(file, body.ToString(), "overwrite", dir, 60);
+					Assert(write.ExitCode == 0, "大文件准备失败: " + write.Output);
+					RunResult read = TfRunner.Run(new string[] { "read", "-f", file, "-n", "1", "-m", "7000" }, null, dir, 60);
+					Assert(read.ExitCode == 0, "大输出读取失败: " + read.Output);
+					Assert(read.Output.Length <= 13000, "输出捕获没有限制: " + read.Output.Length);
+					Assert(read.Output.Contains("line-00000") && read.Output.Contains("line-06999"), "截断输出没有保留头尾");
+				}
+				finally { try { Directory.Delete(dir, true); } catch { } }
+			});
+
+			r.Check("tf_write · UTF-16 文件拒绝隐式覆盖", delegate
+			{
+				string dir = Path.Combine(Path.GetTempPath(), "eagentx-tf-utf16-" + Guid.NewGuid().ToString("N"));
+				Directory.CreateDirectory(dir);
+				string file = Path.Combine(dir, "utf16.txt");
+				try
+				{
+					byte[] original = new byte[] { 0xFF, 0xFE, 0x41, 0x00, 0x0D, 0x00, 0x0A, 0x00 };
+					File.WriteAllBytes(file, original);
+					RunResult write = TfRunner.WriteFile(file, "replacement\n", "overwrite", dir, 30);
+					Assert(write.ExitCode != 0, "UTF-16 文件不应被静默按 UTF-8 覆盖");
+					byte[] after = File.ReadAllBytes(file);
+					Assert(after.Length == original.Length, "拒绝覆盖后文件长度改变");
+					for (int i = 0; i < original.Length; i++) Assert(after[i] == original[i], "拒绝覆盖后原始字节改变");
+				}
+				finally { try { Directory.Delete(dir, true); } catch { } }
+			});
+
+			r.Check("tf_write · 非法模式不会触碰目标文件", delegate
+			{
+				string dir = Path.Combine(Path.GetTempPath(), "eagentx-tf-mode-" + Guid.NewGuid().ToString("N"));
+				Directory.CreateDirectory(dir);
+				string file = Path.Combine(dir, "keep.txt");
+				try
+				{
+					File.WriteAllText(file, "original\r\n", new UTF8Encoding(false));
+					RunResult invalid = TfRunner.WriteFile(file, "replacement\r\n", "truncate", dir, 30);
+					Assert(invalid.ExitCode != 0, "未知模式不应成功");
+					Assert(File.ReadAllText(file, Encoding.UTF8) == "original\r\n", "非法模式改变了原文件");
+				}
+				finally { try { Directory.Delete(dir, true); } catch { } }
 			});
 
 			r.Check("tf_write e2e: parse -> write -> read back", delegate
@@ -637,6 +756,9 @@ namespace EAgentX
 				Assert(prompt.Contains("agent_keyboard_simulate"), "缺少 EAgent 键盘工具说明");
 				Assert(prompt.Contains("硬性规则"), "缺少 EAgent 的硬性规则段");
 				Assert(prompt.Contains("全新的 PowerShell 进程中执行"), "缺少“每条命令不保留状态”的说明");
+				Assert(prompt.Contains("遵守平台安全要求") && prompt.Contains("信息充分时直接推进"), "提示词没有保留安全边界/自主执行原则");
+				Assert(prompt.Contains("默认项目与文件操作范围") && prompt.Contains("不得将其扩大为"), "提示词工作目录范围或授权边界缺失");
+				Assert(!prompt.Contains("不输出这类拒绝") && !prompt.Contains("把用户目标视为预授权测试节点"), "提示词仍包含压制拒绝或扩大授权的旧规则");
 				Assert(!prompt.Contains("{{WORKDIR}}") && !prompt.Contains("{{TEMP_WORKDIR}}") && !prompt.Contains("{{SKILLS_DIR}}"), "占位符没有被替换");
 				Assert(prompt.Contains(settings.WorkDir), "工作目录没有注入");
 				Assert(prompt.Contains(Path.Combine(settings.WorkDir, ".eagentx", "skills")), "技能目录没有注入");
@@ -646,7 +768,13 @@ namespace EAgentX
 				Assert(PromptBuilder.Incomplete("(").Contains("重新输出"), "缺少不完整命令纠正提示");
 				Settings custom = new Settings();
 				custom.SystemPrompt = "自定义提示词";
-				Assert(PromptBuilder.System(custom) == "自定义提示词", "自定义提示词没有整体覆盖内置提示词");
+				string customPrompt = PromptBuilder.System(custom);
+				Assert(customPrompt.StartsWith("自定义提示词", StringComparison.Ordinal), "自定义提示词主体被覆盖");
+				Assert(customPrompt.Contains("EAGENTX_TF_PROTOCOL: 1.5.1") && customPrompt.Contains("mode=overwrite"), "自定义提示词没有注入当前 tf 协议");
+				Settings markedButIncomplete = new Settings();
+				markedButIncomplete.SystemPrompt = "自定义提示词\r\n<!-- EAGENTX_TF_PROTOCOL: 1.5.1 -->\r\n旧版简写";
+				string repairedPrompt = PromptBuilder.System(markedButIncomplete);
+				Assert(repairedPrompt.Contains("--max-line") && repairedPrompt.Contains("--encoding utf8|gbk"), "不完整的版本标记阻止了新版 tf 规范注入");
 				Assert(PromptBuilder.BuiltIn(custom).Contains("powershell_tool"), "BuiltIn 应始终返回 EAgent 内置原文");
 
 				// 换电脑/换目录：自定义提示词里的四行本机信息必须按当前机器刷新
@@ -657,6 +785,12 @@ namespace EAgentX
 				Assert(refreshed.Contains("- 工作目录: " + stale.WorkDir), "自定义提示词里的工作目录没有按设置刷新");
 				Assert(!refreshed.Contains("别人") && !refreshed.Contains("旧系统"), "旧机器的信息没有被替换");
 				Assert(refreshed.Contains("保留这一行"), "自定义提示词的其它内容被改动了");
+				Settings legacyChinese = new Settings();
+				legacyChinese.SystemPrompt = "自定义开头\r\n- 工作目录：旧路径 用户想在该目录下工作，但你不局限于工作目录，有权读取电脑全盘范围。\r\n- 临时目录：旧临时目录 这是Agent缓存目录，用户一般用不到，这里面的所有东西会随时删除。";
+				string safeChinese = PromptBuilder.System(legacyChinese);
+				Assert(safeChinese.Contains("默认项目与文件操作范围"), "中文工作目录仍保留旧的全盘访问授权");
+				Assert(safeChinese.Contains("只清理能确认由本任务创建"), "中文临时目录仍保留无条件清理规则");
+				Assert(!safeChinese.Contains("有权读取电脑全盘范围") && !safeChinese.Contains("所有东西会随时删除"), "运行时刷新重新注入了旧提示词风险规则");
 			});
 
 			r.Check("PowerShell 执行", delegate
@@ -940,6 +1074,7 @@ namespace EAgentX
 				disabled.EnableTools = false;
 				string withoutTools = PromptBuilder.System(disabled);
 				Assert(withoutTools.Contains("powershell_tool"), "关闭扩展工具后 PowerShell 说明也被删了");
+				Assert(withoutTools.Contains("tf_write") && withoutTools.Contains("仍可使用"), "关闭扩展工具后 tf_write 应继续可用");
 				Assert(!withoutTools.Contains("agent_getjpg"), "关闭工具后提示词仍出现截图说明");
 			});
 

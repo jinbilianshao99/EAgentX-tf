@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Reflection;
 using System.Threading;
@@ -8,18 +8,21 @@ using EAgentX.Util;
 namespace EAgentX.Core
 {
 	/// <summary>
-	/// 提示词拼装。测试版内置系统提示词直接采用开源 EAgent 的原文
-	/// （assets\eagent_prompt.txt，编译时嵌入 exe），只做三处运行期替换：
-	/// 工作目录、临时目录、技能目录。工具协议也按 EAgent 的
+	/// 提示词拼装。EAgent 工具协议由 assets\eagent_prompt.txt 提供，tf 文件工具规范由
+	/// assets\tf_prompt.txt 单独维护并在运行期注入；自定义提示词也会补入当前 tf 规范。
+	/// 工具协议也按 EAgent 的
 	/// powershell_tool / agent_getjpg / agent_getfile / agent_mouse_simulate /
 	/// agent_keyboard_simulate 标记解析。
-	/// 设置里填了自定义提示词时，内置内容整体被替换（BuiltIn 仍返回原文，供设置窗口预填）。
+	/// 自定义提示词保留用户主体内容，但始终补入当前内置 tf 协议，避免自定义提示词继续使用过期的文件工具说明。
 	/// </summary>
 	public static class PromptBuilder
 	{
 		private const string ResourceName = "eagent_prompt.txt";
+		private const string TfPromptResource = "tf_prompt.txt";
+		private const string TfPromptMarker = "<!-- EAGENTX_TF_PROTOCOL: 1.5.1 -->";
 
 		private static readonly object CacheGate = new object();
+		private static readonly object TfPromptGate = new object();
 
 		private const string PersonaResource = "prompt_personas.txt";
 
@@ -29,6 +32,7 @@ namespace EAgentX.Core
 
 
 		private static string CachedTemplate;
+		private static string CachedTfPrompt;
 
 		// 这四行是「本机信息」，自定义提示词里出现时按当前机器刷新
 		private const string PrefixOs = "- 操作系统: ";
@@ -43,7 +47,7 @@ namespace EAgentX.Core
 		{
 			if (s != null && !string.IsNullOrEmpty(s.SystemPrompt))
 			{
-				return RefreshRuntimeLines(s.SystemPrompt, s);
+				return EnsureTfGuide(RefreshRuntimeLines(s.SystemPrompt, s));
 			}
 			return BuiltIn(s);
 		}
@@ -59,7 +63,8 @@ namespace EAgentX.Core
 				.Replace("{{PERSONA}}", CurrentPersona())
 				.Replace("{{SKILLS_DIR}}", skillsDir)
 				.Replace("{{TEMP_WORKDIR}}", tempDir)
-				.Replace("{{WORKDIR}}", workDir);
+				.Replace("{{WORKDIR}}", workDir)
+				.Replace("{{TF_GUIDE}}", LoadTfPrompt());
 			if (s != null && !s.EnableTools)
 			{
 				prompt = WithoutTools(prompt);
@@ -77,8 +82,61 @@ namespace EAgentX.Core
 				return prompt;
 			}
 			return prompt.Substring(0, start) +
-				"（本客户端已在设置里关闭截图 / 上传 / 鼠标 / 键盘工具，只能使用 PowerShell。）\r\n\r\n" +
+				"（本客户端已在设置里关闭截图 / 上传 / 鼠标 / 键盘工具；PowerShell 与 tf_write 文件工具仍可使用。）\r\n\r\n" +
 				prompt.Substring(end);
+		}
+
+		private static string LoadTfPrompt()
+		{
+			string cached = CachedTfPrompt;
+			if (cached != null) return cached;
+			lock (TfPromptGate)
+			{
+				if (CachedTfPrompt != null) return CachedTfPrompt;
+				try
+				{
+					using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(TfPromptResource))
+					{
+						if (stream != null)
+						{
+							using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+							{
+								CachedTfPrompt = reader.ReadToEnd();
+							}
+						}
+					}
+				}
+				catch { CachedTfPrompt = null; }
+				if (string.IsNullOrWhiteSpace(CachedTfPrompt))
+				{
+					CachedTfPrompt = TfPromptMarker + "\r\n## 内置文件工具：tf 1.5.1\r\n" +
+						"使用 tf_write path=\"绝对路径\" mode=append|overwrite 写入；覆盖由宿主在同目录临时文件完成后原子替换。\r\n" +
+						"局部编辑使用 tf read/insert/replace/delete；append 会自动创建目标文件。失败先检查状态，不要盲目重复追加。";
+				}
+				return CachedTfPrompt;
+			}
+		}
+
+		private static string EnsureTfGuide(string prompt)
+		{
+			if (string.IsNullOrEmpty(prompt)) return prompt;
+			if (HasCompleteTfGuide(prompt)) return prompt;
+			string guide = LoadTfPrompt();
+			if (prompt.IndexOf("{{TF_GUIDE}}", StringComparison.Ordinal) >= 0)
+				return prompt.Replace("{{TF_GUIDE}}", guide);
+			return prompt.TrimEnd() + "\r\n\r\n## 当前内置 tf 协议（优先于自定义提示词中的旧版 tf 说明）\r\n" + guide;
+		}
+
+		private static bool HasCompleteTfGuide(string prompt)
+		{
+			int marker = prompt.IndexOf(TfPromptMarker, StringComparison.Ordinal);
+			if (marker < 0) return false;
+			string section = prompt.Substring(marker);
+			// 不能只凭版本标记跳过注入：用户自定义内容可能保留了标记，却没有完整参数说明。
+			return section.IndexOf("### tf 命令", StringComparison.Ordinal) >= 0 &&
+				section.IndexOf("--max-line", StringComparison.Ordinal) >= 0 &&
+				section.IndexOf("--encoding utf8|gbk", StringComparison.Ordinal) >= 0 &&
+				section.IndexOf("mode=overwrite", StringComparison.Ordinal) >= 0;
 		}
 
 		/// <summary>加载十套口语化人设变体（内嵌资源）。</summary>
@@ -190,6 +248,7 @@ namespace EAgentX.Core
 			"** 工具1：执行PowerShell命令 **\r\n" +
 			"- 每条回复只给一个代码块，语言为 powershell_tool；代码在全新的 PowerShell 进程中执行。\r\n" +
 			"- 单条代码不超过 4000 字符；读取大文件优先用上传工具。\r\n\r\n" +
+			"{{TF_GUIDE}}\r\n\r\n" +
 			"** 工具2：截图工具 **\r\n" +
 			"```agent_getjpg\r\nagent_getjpg_1_star(屏幕)_1_getjpg_end\r\n```\r\n\r\n" +
 			"** 工具3：上传文件 **\r\n" +
@@ -230,7 +289,7 @@ namespace EAgentX.Core
 				}
 				else if (line.StartsWith(PrefixDirCn, StringComparison.Ordinal))
 				{
-					lines[i] = PrefixDirCn + workDir + " 用户想在该目录下工作，但你不局限于工作目录，有权读取电脑全盘范围。";
+					lines[i] = PrefixDirCn + workDir + " 默认项目与文件操作范围；除非用户明确要求，不主动扫描或修改工作目录之外的内容。";
 				}
 				else if (line.StartsWith(PrefixDir, StringComparison.Ordinal))
 				{
@@ -238,7 +297,7 @@ namespace EAgentX.Core
 				}
 				else if (line.StartsWith(PrefixTempCn, StringComparison.Ordinal))
 				{
-					lines[i] = PrefixTempCn + tempDir + " 这是Agent缓存目录，用户一般用不到，这里面的所有东西会随时删除。";
+					lines[i] = PrefixTempCn + tempDir + " 仅存放本任务产生的缓存和临时文件；只清理能确认由本任务创建且不再使用的文件。";
 				}
 				else if (line.StartsWith(PrefixTemp, StringComparison.Ordinal))
 				{
@@ -290,7 +349,7 @@ namespace EAgentX.Core
 			sb.AppendLine(task);
 			sb.AppendLine();
 			sb.AppendLine("请严格按上面的系统提示词工作：先说明你的计划（不超过 3 行），然后立刻给出第一条命令或工具调用，不要等确认。任务完成或无法继续时输出 [TASK_DONE] 并简短总结。");
-			sb.AppendLine("【重要】所有「创建文件 / 写入文件内容」的操作，必须用 tf_write 工具（见工具1b），禁止用 PowerShell 的 Set-Content / Out-File / [IO.File]::WriteAllText / here-string 写文件。");
+			sb.AppendLine("【重要】新建或整段写入文件使用 tf_write；读取和局部编辑按 tf 规范调用。不要用 PowerShell here-string 搬运大段正文。");
 			return sb.ToString();
 		}
 
@@ -398,9 +457,9 @@ namespace EAgentX.Core
 		public static string FileWriteMissingPath()
 		{
 			return "【tf_write 缺少路径】上一条 tf_write 代码块的语言行没写 path=，客户端不知道写到哪。\r\n" +
-				"请重发，语言行写成：\r\n" +
-				"tf_write path=D:\\完整\\路径.txt\r\n" +
-				"需要覆盖已有文件时再加 mode=overwrite（默认是追加到末尾）。";
+				"请重发，路径含空格时使用双引号：\r\n" +
+				"tf_write path=\"D:\\My Project\\完整\\路径.txt\" mode=overwrite\r\n" +
+				"省略 mode 默认追加；覆盖时使用 mode=overwrite。";
 		}
 
 		/// <summary>命令被判定为残片时，要求模型重写。</summary>

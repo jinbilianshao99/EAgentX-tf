@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -28,7 +28,18 @@
     <EmbeddedResource Include="assets\skill_zip.zip" LogicalName="skills.zip" />
     <EmbeddedResource Include="assets\eagent_prompt.txt" LogicalName="eagent_prompt.txt" />
     <EmbeddedResource Include="assets\prompt_personas.txt" LogicalName="prompt_personas.txt" />
-    <EmbeddedResource Include="assets\tf.exe" LogicalName="tf.exe" />
+    <EmbeddedResource Include="assets\tf_prompt.txt" LogicalName="tf_prompt.txt" />
   </ItemGroup>
 
+  <!--
+    不在项目求值/DesignTimeBuild 阶段强制运行本机 C++ 工具链。
+    正式构建时先生成并校验 tf.exe，再动态加入 EmbeddedResource，避免源码包缺少生成物时 IDE 设计时构建报错。
+  -->
+  <Target Name="EnsureEmbeddedTfVersion" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipTfBuild)' != 'true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\build_tf.ps1&quot;" />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\assets\tf.exe')" Text="tf 1.5.1 构建成功标记缺失：assets\tf.exe 不存在。" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(MSBuildProjectDirectory)\assets\tf.exe" LogicalName="tf.exe" />
+    </ItemGroup>
+  </Target>
 </Project>
