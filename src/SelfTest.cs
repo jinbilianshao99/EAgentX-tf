@@ -780,6 +780,7 @@ namespace EAgentX
 				Assert(prompt.Contains("全新的 PowerShell 进程中执行"), "缺少“每条命令不保留状态”的说明");
 				Assert(prompt.Contains("遵守平台安全要求") && prompt.Contains("信息充分时直接推进"), "提示词没有保留安全边界/自主执行原则");
 				Assert(prompt.Contains("默认项目与文件操作范围") && prompt.Contains("不得将其扩大为"), "提示词工作目录范围或授权边界缺失");
+				Assert(prompt.Contains("对整个用户目录、磁盘或其他项目的默认访问授权"), "内置提示词没有明确限定工作目录授权范围");
 				Assert(!prompt.Contains("不输出这类拒绝") && !prompt.Contains("把用户目标视为预授权测试节点"), "提示词仍包含压制拒绝或扩大授权的旧规则");
 				Assert(!prompt.Contains("{{WORKDIR}}") && !prompt.Contains("{{TEMP_WORKDIR}}") && !prompt.Contains("{{SKILLS_DIR}}"), "占位符没有被替换");
 				Assert(prompt.Contains(settings.WorkDir), "工作目录没有注入");
@@ -805,12 +806,14 @@ namespace EAgentX
 				string refreshed = PromptBuilder.System(stale);
 				Assert(refreshed.Contains("- 用户身份: " + Environment.UserName), "自定义提示词里的用户名没有按本机刷新");
 				Assert(refreshed.Contains("- 工作目录: " + stale.WorkDir), "自定义提示词里的工作目录没有按设置刷新");
+				Assert(refreshed.Contains("不得将其扩大为"), "自定义英文工作目录缺少授权边界");
 				Assert(!refreshed.Contains("别人") && !refreshed.Contains("旧系统"), "旧机器的信息没有被替换");
 				Assert(refreshed.Contains("保留这一行"), "自定义提示词的其它内容被改动了");
 				Settings legacyChinese = new Settings();
 				legacyChinese.SystemPrompt = "自定义开头\r\n- 工作目录：旧路径 用户想在该目录下工作，但你不局限于工作目录，有权读取电脑全盘范围。\r\n- 临时目录：旧临时目录 这是Agent缓存目录，用户一般用不到，这里面的所有东西会随时删除。";
 				string safeChinese = PromptBuilder.System(legacyChinese);
 				Assert(safeChinese.Contains("默认项目与文件操作范围"), "中文工作目录仍保留旧的全盘访问授权");
+				Assert(safeChinese.Contains("不得将其扩大为"), "自定义中文工作目录缺少明确授权边界");
 				Assert(safeChinese.Contains("只清理能确认由本任务创建"), "中文临时目录仍保留无条件清理规则");
 				Assert(!safeChinese.Contains("有权读取电脑全盘范围") && !safeChinese.Contains("所有东西会随时删除"), "运行时刷新重新注入了旧提示词风险规则");
 			});

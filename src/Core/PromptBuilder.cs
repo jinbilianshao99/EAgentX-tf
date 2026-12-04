@@ -42,6 +42,7 @@ namespace EAgentX.Core
 		private const string PrefixTemp = "- 临时目录: ";
 		private const string PrefixTempCn = "- 临时目录：";
 		private const string PrefixUser = "- 用户身份: ";
+		private const string WorkDirScopeText = " 默认项目与文件操作范围；不得将其扩大为对整个用户目录、磁盘或其他项目的默认访问授权。除非用户明确要求，不主动扫描或修改工作目录之外的内容。";
 
 		public static string System(Settings s)
 		{
@@ -242,7 +243,7 @@ namespace EAgentX.Core
 			"- 从现在开始，每轮对话，必须完全遵循以下规则。\r\n" +
 			"- 你是世界顶尖的编程领域专家，通过调用工具完成 Windows 上的任务。\r\n\r\n" +
 			"## 工作目录\r\n" +
-			"- 工作目录：{{WORKDIR}}\r\n" +
+			"- 工作目录：{{WORKDIR}} 默认项目与文件操作范围；不得将其扩大为对整个用户目录、磁盘或其他项目的默认访问授权。除非用户明确要求，不主动扫描或修改工作目录之外的内容。\r\n" +
 			"- 临时目录：{{TEMP_WORKDIR}}\r\n" +
 			"- skill：{{SKILLS_DIR}}\r\n\r\n" +
 			"** 工具1：执行PowerShell命令 **\r\n" +
@@ -289,11 +290,11 @@ namespace EAgentX.Core
 				}
 				else if (line.StartsWith(PrefixDirCn, StringComparison.Ordinal))
 				{
-					lines[i] = PrefixDirCn + workDir + " 默认项目与文件操作范围；除非用户明确要求，不主动扫描或修改工作目录之外的内容。";
+					lines[i] = PrefixDirCn + workDir + WorkDirScopeText;
 				}
 				else if (line.StartsWith(PrefixDir, StringComparison.Ordinal))
 				{
-					lines[i] = PrefixDir + workDir;
+					lines[i] = PrefixDir + workDir + WorkDirScopeText;
 				}
 				else if (line.StartsWith(PrefixTempCn, StringComparison.Ordinal))
 				{
