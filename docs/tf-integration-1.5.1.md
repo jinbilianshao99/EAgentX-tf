@@ -1,6 +1,6 @@
 ﻿# EAgentX-tf 内置文件工具集成说明
 
-当前目标组合：EAgentX-tf 1.0.14 + 上游 tf 1.5.1。
+当前目标组合：EAgentX-tf 1.0.15 + 上游 tf 1.5.1。
 
 ## 1. 资源与版本策略
 
@@ -63,7 +63,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 .\dist\EAgentX-tf.exe --selftest
 ```
 
-当前自检 39 项（包含旧自定义中文提示词的授权/清理规则回归），新增覆盖：
+当前自检 44 项（包含旧自定义中文提示词的授权/清理规则回归），新增覆盖：
 
 - tf 内嵌版本必须为 1.5.1。
 - 覆盖写入保留 UTF-8 BOM 与 LF 换行。
@@ -73,3 +73,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 - 内置与自定义提示词都包含当前 tf 协议和安全边界。
 
 源码编辑环境若没有 Windows SDK/编译器，可进行文本、XML、资源和静态检查，但不能据此宣称 Windows PE 构建或运行时自检通过。
+
+
+## 7. M4 宿主执行引擎增强（EAgentX-tf 1.0.15）
+
+- `AgentSession` 使用 `SemaphoreSlim` 串行化任务入口；并发提交会明确失败，不会并行写入同一个对话历史。
+- `PowerShellRunner` 支持取消令牌；停止按钮可触发 taskkill `/T /F` 结束 PowerShell 进程树，并与命令超时区分。
+- `PowerShellRunner` 对 stdout/stderr 分别设置 128 KiB 头尾捕获窗口；其余输出继续排空但不缓存，最终回喂仍限制为 12,000 字符。
+- `TfRunner.Run` 和 `TfRunner.WriteFile` 支持取消；覆盖写入在取消时清理暂存文件，不提交目标文件。
+- API 模式以消息数和字符数双预算裁剪历史，保留 system、最初任务与最近对话；失败/超时/取消的未完成 user 消息会回滚。
+- 发送间隔改用 `Stopwatch` 单调时钟，避免系统时间跳变造成等待不准确。
+- 提示词新增项目范围扫描、上下文复用、差异化测试和验证证据要求。
+
+新增离线自检：API 历史裁剪、会话并发保护、PowerShell 输出有界捕获、PowerShell 主动取消、tf_write 等待目标锁时取消并保持原文件。Windows 环境需通过 `--selftest` 实际运行这些子进程测试。

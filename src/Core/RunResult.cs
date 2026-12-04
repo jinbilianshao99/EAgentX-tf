@@ -1,4 +1,4 @@
-namespace EAgentX.Core
+﻿namespace EAgentX.Core
 {
 	/// <summary>一条命令的执行结果，用来回喂给模型。</summary>
 	public class RunResult
@@ -11,6 +11,9 @@ namespace EAgentX.Core
 		public string Output;
 
 		public bool TimedOut;
+
+		/// <summary>用户主动取消执行；与命令超时区分。</summary>
+		public bool Cancelled;
 
 		/// <summary>用户在审批弹窗里点了拒绝。</summary>
 		public bool Denied;

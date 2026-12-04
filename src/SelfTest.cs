@@ -165,7 +165,29 @@ namespace EAgentX
 			}
 		}
 
-		/// <summary>在等用户补充信息：不应该被自动催。</summary>
+		/// <summary>阻塞式假引擎：用于验证同一会话只允许一个任务并发运行。</summary>
+		private class BlockingTestEngine : IChatEngine, IDisposable
+		{
+			public readonly ManualResetEvent Entered = new ManualResetEvent(false);
+			public readonly ManualResetEvent Release = new ManualResetEvent(false);
+			public int Sends;
+
+			public string Name { get { return "会话并发保护测试引擎"; } }
+			public string Diagnostics { get { return "offline"; } }
+			public Task<string> StartAsync(CancellationToken ct) { return Task.FromResult("offline-ready"); }
+			public Task<string> SendAsync(string text, string[] attachments, CancellationToken ct)
+			{
+				Interlocked.Increment(ref Sends);
+				return Task.Factory.StartNew(delegate
+				{
+					Entered.Set();
+					if (!Release.WaitOne(5000)) throw new TimeoutException("测试引擎等待释放超时");
+					return "[TASK_DONE] 完成";
+				});
+			}
+			public void Dispose() { Entered.Dispose(); Release.Dispose(); }
+		}
+
 		private class NeedInputTestEngine : IChatEngine, IDisposable
 		{
 			public int Sends;
@@ -793,6 +815,62 @@ namespace EAgentX
 				Assert(!safeChinese.Contains("有权读取电脑全盘范围") && !safeChinese.Contains("所有东西会随时删除"), "运行时刷新重新注入了旧提示词风险规则");
 			});
 
+			r.Check("API 历史上下文有界且保留首任务/最近消息", delegate
+			{
+				List<Dictionary<string, object>> messages = new List<Dictionary<string, object>>();
+				messages.Add(new Dictionary<string, object> { { "role", "system" }, { "content", "system-prompt" } });
+				messages.Add(new Dictionary<string, object> { { "role", "user" }, { "content", "INITIAL-TASK" } });
+				for (int i = 0; i < 20; i++)
+				{
+					messages.Add(new Dictionary<string, object> { { "role", "assistant" }, { "content", "assistant-history-" + i + new string('a', 12000) } });
+					messages.Add(new Dictionary<string, object> { { "role", "user" }, { "content", "tool-result-" + i + new string('b', 12000) } });
+				}
+				int removed = ApiEngine.TrimHistory(messages);
+				Assert(removed > 0 && removed % 2 == 0, "超限历史没有按完整交互对裁剪");
+				Assert(messages.Count <= 26, "消息数量仍超出上限: " + messages.Count);
+				Assert(Json.GetStr(messages[0], "role") == "system", "system 消息丢失");
+				Assert(Json.GetStr(messages[1], "content") == "INITIAL-TASK", "最初任务被裁剪");
+				Assert(Json.GetStr(messages[messages.Count - 1], "role") == "user", "裁剪时丢失了最新待发送消息");
+				int before = messages.Count;
+				int noTrim = ApiEngine.TrimHistory(new List<Dictionary<string, object>>
+				{
+					new Dictionary<string, object> { { "role", "system" }, { "content", "s" } },
+					new Dictionary<string, object> { { "role", "user" }, { "content", "first" } },
+					new Dictionary<string, object> { { "role", "assistant" }, { "content", "previous" } },
+					new Dictionary<string, object> { { "role", "user" }, { "content", "CURRENT-REQUEST" } }
+				});
+				Assert(noTrim == 0, "仅有一轮历史时不应删除当前请求");
+				r.Info("API 历史裁剪", "保留 system / 首任务 / 最近消息，移除 " + (removed / 2) + " 组旧交互；裁剪后 " + before + " 条");
+			});
+
+			r.Check("会话任务并发保护", delegate
+			{
+				string sandbox = Path.Combine(Path.GetTempPath(), "eagentx-gate-" + Guid.NewGuid().ToString("N"));
+				Directory.CreateDirectory(sandbox);
+				BlockingTestEngine engine = new BlockingTestEngine();
+				try
+				{
+					Settings settings = new Settings { WorkDir = sandbox, SendIntervalSec = 0, MaxSteps = 2 };
+					using (AgentSession session = new AgentSession(settings, engine))
+					{
+						Task first = session.RunTaskAsync("first", CancellationToken.None);
+						Assert(engine.Entered.WaitOne(3000), "首个任务没有进入模型调用");
+						Task second = session.RunTaskAsync("second", CancellationToken.None);
+						bool rejected = false;
+						try { second.Wait(); }
+						catch (AggregateException ex) { rejected = ex.GetBaseException() is InvalidOperationException; }
+						Assert(rejected, "并发任务没有被明确拒绝");
+						engine.Release.Set();
+						Assert(first.Wait(5000), "首个任务没有正常结束");
+						Assert(engine.Sends == 1, "并发调用污染了模型消息流，发送次数=" + engine.Sends);
+					}
+				}
+				finally
+				{
+					try { Directory.Delete(sandbox, true); } catch { }
+				}
+			});
+
 			r.Check("PowerShell 执行", delegate
 			{
 				PowerShellRunner runner = new PowerShellRunner(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), 30);
@@ -800,6 +878,55 @@ namespace EAgentX
 				Assert(result.ExitCode == 0, "退出码 " + result.ExitCode + "，输出: " + result.Output);
 				Assert(result.Output.Contains("OK-42"), "输出不符: " + result.Output);
 			});
+
+			r.Check("PowerShell 输出捕获有界", delegate
+			{
+				PowerShellRunner runner = new PowerShellRunner(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), 30);
+				RunResult result = runner.Run("1..30000 | ForEach-Object { '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ' }");
+				Assert(result.ExitCode == 0, "输出测试命令失败: " + result.Output);
+				Assert(result.Output.Length <= 13000, "输出缓存仍然过大: " + result.Output.Length);
+				Assert(result.Output.Contains("超出捕获上限"), "没有标记已截断的进程输出");
+			});
+
+			r.Check("PowerShell 命令支持用户取消", delegate
+			{
+				PowerShellRunner runner = new PowerShellRunner(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), 30);
+				using (CancellationTokenSource cts = new CancellationTokenSource())
+				{
+					Task<RunResult> running = Task.Factory.StartNew(() => runner.Run("Start-Sleep -Seconds 30", cts.Token));
+					Thread.Sleep(500);
+					cts.Cancel();
+					Assert(running.Wait(10000), "取消后进程未及时退出");
+					Assert(running.Result.Cancelled, "用户取消没有映射到 RunResult.Cancelled");
+					Assert(!running.Result.TimedOut, "用户主动取消被误报为超时");
+				}
+			});
+
+			r.Check("tf_write 覆盖锁等待支持取消且保留原文件", delegate
+				{
+					string sandbox = Path.Combine(Path.GetTempPath(), "eagentx-tf-cancel-" + Guid.NewGuid().ToString("N"));
+					Directory.CreateDirectory(sandbox);
+					string target = Path.Combine(sandbox, "target.txt");
+					string lockPath = Path.Combine(sandbox, ".target.txt.tf.lock");
+					File.WriteAllText(target, "original-content", new UTF8Encoding(false));
+					try
+					{
+						using (FileStream heldLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+						using (CancellationTokenSource cts = new CancellationTokenSource())
+						{
+							Task<RunResult> pending = Task.Factory.StartNew(() => TfRunner.WriteFile(target, "replacement", "overwrite", sandbox, 20, cts.Token));
+							Thread.Sleep(300);
+							cts.Cancel();
+							Assert(pending.Wait(5000), "等待 tf 锁时取消未及时返回");
+							Assert(pending.Result.Cancelled && pending.Result.ExitCode == -1, "取消状态/退出码不正确");
+						}
+						Assert(File.ReadAllText(target) == "original-content", "锁等待取消时原目标文件被修改");
+					}
+					finally
+					{
+						try { Directory.Delete(sandbox, true); } catch { }
+					}
+				});
 
 			r.Check("发送间隔", delegate
 			{

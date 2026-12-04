@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.IO;
+using System.Diagnostics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +21,8 @@ namespace EAgentX.Core
 
 		private readonly object FileGate = new object();
 
+		private readonly SemaphoreSlim TaskGate = new SemaphoreSlim(1, 1);
+
 		private readonly string TranscriptPath;
 
 		private bool Started;
@@ -28,7 +31,7 @@ namespace EAgentX.Core
 		private bool HasRun;
 
 		/// <summary>上一轮模型回答到达的时间。发送间隔从这里开始算（回答之后 → 下一次发送）。</summary>
-		private DateTime LastReplyAt = DateTime.MinValue;
+		private long LastReplyTimestamp;
 
 		/// <summary>模型只回文字、不给命令时自动催它继续的次数；给了命令就清零。</summary>
 		private int ContinueNudges;
@@ -137,6 +140,29 @@ namespace EAgentX.Core
 
 		public async Task RunTaskAsync(string task, CancellationToken ct)
 		{
+			bool entered = await TaskGate.WaitAsync(0, ct);
+			if (!entered)
+			{
+				throw new InvalidOperationException("当前会话已有任务正在执行；请等待完成或先停止当前任务。");
+			}
+			try
+			{
+				await RunTaskCoreAsync(task, ct);
+			}
+			catch (OperationCanceledException)
+			{
+				WriteLine("## 系统\r\n\r\n用户请求停止任务；当前命令进程已收到取消信号。\r\n");
+				Raise(StateChanged, "任务已停止");
+				throw;
+			}
+			finally
+			{
+				TaskGate.Release();
+			}
+		}
+
+		private async Task RunTaskCoreAsync(string task, CancellationToken ct)
+		{
 			if (!Started)
 			{
 				await StartAsync(ct);
@@ -156,9 +182,10 @@ namespace EAgentX.Core
 				// 网页版限流：上一次「回答结束」到这一次「发送指令」之间至少间隔 interval 秒
 				// 测试版：SendIntervalMaxSec 大于下限时，每一步在 [下限, 上限] 里随机
 				int intervalMs = NextIntervalMs();
-				if (intervalMs > 0 && LastReplyAt != DateTime.MinValue)
+				if (intervalMs > 0 && LastReplyTimestamp != 0)
 				{
-					int waitMs = intervalMs - (int)(DateTime.Now - LastReplyAt).TotalMilliseconds;
+					double elapsedMs = (Stopwatch.GetTimestamp() - LastReplyTimestamp) * 1000.0 / Stopwatch.Frequency;
+					int waitMs = intervalMs - (int)Math.Min(int.MaxValue, Math.Max(0.0, elapsedMs));
 					if (waitMs > intervalMs)
 					{
 						// 系统时间被往回调时别无限等
@@ -173,7 +200,7 @@ namespace EAgentX.Core
 				Raise(StateChanged, "第 " + step + " 步：等待模型回复…");
 				string reply = await Engine.SendAsync(outbound, PendingAttachments, ct);
 				PendingAttachments = null;
-				LastReplyAt = DateTime.Now;
+				LastReplyTimestamp = Stopwatch.GetTimestamp();
 				if (string.IsNullOrEmpty(reply) || reply.Trim().Length == 0)
 				{
 					throw new Exception("模型返回了空内容，请重试。");
@@ -223,7 +250,8 @@ namespace EAgentX.Core
 					string writeTarget = target;
 					string writeMode = mode;
 					string writeBody = content;
-					RunResult writeRun = await Task.Run(() => TfRunner.WriteFile(writeTarget, writeBody, writeMode, S.WorkDir, S.CommandTimeoutSec));
+					RunResult writeRun = await Task.Run(() => TfRunner.WriteFile(writeTarget, writeBody, writeMode, S.WorkDir, S.CommandTimeoutSec, ct));
+					if (writeRun.Cancelled) ct.ThrowIfCancellationRequested();
 					Raise(CommandFinished, writeRun);
 					WriteLine("## 写入结果\r\n\r\n- 退出码: " + writeRun.ExitCode + "（" + writeRun.ElapsedMs + " ms）\r\n\r\n```text\r\n" + (writeRun.Output ?? "") + "\r\n```\r\n");
 					if (writeRun.ExitCode != 0 || writeRun.TimedOut)
@@ -383,7 +411,8 @@ namespace EAgentX.Core
 				Raise(CommandStarted, parsed.Command);
 				WriteLine("## 命令\r\n\r\n```powershell\r\n" + parsed.Command + "\r\n```\r\n");
 				Raise(StateChanged, "执行命令中…");
-				RunResult result = await Task.Run(() => Runner.Run(parsed.Command));
+				RunResult result = await Task.Run(() => Runner.Run(parsed.Command, ct));
+				if (result.Cancelled) ct.ThrowIfCancellationRequested();
 				Raise(CommandFinished, result);
 				WriteLine("## 执行结果\r\n\r\n- 退出码: " + result.ExitCode + "（" + result.ElapsedMs + " ms）\r\n\r\n```text\r\n" + (result.Output ?? "") + "\r\n```\r\n");
 				// 模型常把 [TASK_DONE] 写进命令末尾的 Write-Output/注释里；命令失败时不能当成完成
@@ -436,8 +465,10 @@ namespace EAgentX.Core
 			{
 				lock (RngGate)
 				{
-					// 在 [min*1000, max*1000) 里取连续值
-					milliseconds = (int)(min * 1000 + Rng.NextDouble() * (max - min) * 1000);
+					// 在 [min*1000, max*1000) 里取连续值；long 中间计算避免 int 溢出。
+					long lower = (long)min * 1000L;
+					long span = ((long)max - min) * 1000L;
+					milliseconds = (int)(lower + Rng.NextDouble() * span);
 				}
 			}
 			return milliseconds;

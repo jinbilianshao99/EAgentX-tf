@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace EAgentX.Core
@@ -230,7 +231,19 @@ namespace EAgentX.Core
 		/// <param name="timeoutSec">超时秒数，最小 5 秒。</param>
 		public static RunResult Run(string[] args, string stdinPayload, string workDir, int timeoutSec)
 		{
+			return Run(args, stdinPayload, workDir, timeoutSec, CancellationToken.None);
+		}
+
+		public static RunResult Run(string[] args, string stdinPayload, string workDir, int timeoutSec, CancellationToken cancellationToken)
+		{
 			RunResult result = new RunResult();
+			if (cancellationToken.IsCancellationRequested)
+			{
+				result.ExitCode = -1;
+				result.Cancelled = true;
+				result.Output = "tf 操作执行前已取消。";
+				return result;
+			}
 			Stopwatch watch = Stopwatch.StartNew();
 			string exe = EnsureExe();
 			if (exe == null)
@@ -291,10 +304,32 @@ namespace EAgentX.Core
 				}
 
 				int boundedTimeout = Math.Max(5, Math.Min(3600, timeoutSec));
-				if (!process.WaitForExit(boundedTimeout * 1000))
+				Stopwatch execution = Stopwatch.StartNew();
+				bool exited = false;
+				while (execution.ElapsedMilliseconds < boundedTimeout * 1000L)
 				{
-					result.TimedOut = true;
-					try { process.Kill(); } catch { }
+					if (process.WaitForExit(0))
+					{
+						exited = true;
+						break;
+					}
+					if (cancellationToken.IsCancellationRequested)
+					{
+						result.Cancelled = true;
+						break;
+					}
+					int remaining = boundedTimeout * 1000 - (int)execution.ElapsedMilliseconds;
+					if (process.WaitForExit(Math.Max(1, Math.Min(100, remaining))))
+					{
+						exited = true;
+						break;
+					}
+				}
+				if (!exited && process.WaitForExit(0)) exited = true;
+				if (!exited)
+				{
+					if (!result.Cancelled) result.TimedOut = true;
+					try { if (!process.HasExited) process.Kill(); } catch { }
 					try { process.WaitForExit(5000); } catch { }
 				}
 				WaitCopy(stdinWrite, 10000);
@@ -303,7 +338,7 @@ namespace EAgentX.Core
 
 				string outText = stdout.GetText();
 				string errText = stderr.GetText();
-				try { result.ExitCode = result.TimedOut ? -1 : process.ExitCode; }
+				try { result.ExitCode = (result.Cancelled || result.TimedOut) ? -1 : process.ExitCode; }
 				catch { result.ExitCode = -1; }
 				StringBuilder output = new StringBuilder();
 				if (!string.IsNullOrEmpty(outText)) output.Append(outText.TrimEnd());
@@ -315,6 +350,16 @@ namespace EAgentX.Core
 				if (stdout.Truncated || stderr.Truncated)
 				{
 					output.AppendLine().Append("（进程输出超过 ").Append(MaxCapturedOutputBytes / 1024).Append(" KiB，已截断捕获；子进程仍已完整排空输出。）");
+				}
+				if (result.Cancelled)
+				{
+					if (output.Length > 0) output.AppendLine();
+					output.Append("（用户已取消 tf 操作。）");
+				}
+				else if (result.TimedOut)
+				{
+					if (output.Length > 0) output.AppendLine();
+					output.Append("（tf 操作超时。）");
 				}
 				if (stdinError != null)
 				{
@@ -362,6 +407,12 @@ namespace EAgentX.Core
 		/// </summary>
 		public static RunResult WriteFile(string path, string content, string mode, string workDir, int timeoutSec)
 		{
+			return WriteFile(path, content, mode, workDir, timeoutSec, CancellationToken.None);
+		}
+
+		public static RunResult WriteFile(string path, string content, string mode, string workDir, int timeoutSec, CancellationToken cancellationToken)
+		{
+			if (cancellationToken.IsCancellationRequested) return Cancelled("tf_write 执行前已取消。");
 			if (string.IsNullOrWhiteSpace(path)) return Failure("缺少目标路径");
 			string normalizedMode = string.IsNullOrWhiteSpace(mode) ? "append" : mode.Trim().ToLowerInvariant();
 			if (normalizedMode != "append" && normalizedMode != "overwrite")
@@ -380,7 +431,7 @@ namespace EAgentX.Core
 
 			if (normalizedMode == "append")
 			{
-				return Run(new string[] { "append", "-f", full, "--parents" }, content ?? "", workDir, timeoutSec);
+				return Run(new string[] { "append", "-f", full, "--parents" }, content ?? "", workDir, timeoutSec, cancellationToken);
 			}
 
 			string parent = Path.GetDirectoryName(full);
@@ -392,13 +443,14 @@ namespace EAgentX.Core
 			{
 				// 先确保父目录存在，再取得与 tf 原生命令兼容的目标锁，并在锁内探测格式、写临时文件和提交。
 				Directory.CreateDirectory(parent);
-				targetLock = AcquireTargetLock(lockPath, 5000);
+				targetLock = AcquireTargetLock(lockPath, 5000, cancellationToken);
+				cancellationToken.ThrowIfCancellationRequested();
 				CleanupStaleOverwriteTemps(parent, tempPrefix);
 				TextFileFormat format = ProbeTextFileFormat(full);
 				string[] stageArgs = new string[] { "append", "-f", temp, "--parents", "--eol", format.Eol };
 				if (format.HasUtf8Bom) stageArgs = new string[] { "append", "-f", temp, "--parents", "--eol", format.Eol, "--bom", "add" };
-				RunResult staged = Run(stageArgs, content ?? "", workDir, timeoutSec);
-				if (staged.ExitCode != 0 || staged.TimedOut)
+				RunResult staged = Run(stageArgs, content ?? "", workDir, timeoutSec, cancellationToken);
+				if (staged.ExitCode != 0 || staged.TimedOut || staged.Cancelled)
 				{
 					try { if (File.Exists(temp)) File.Delete(temp); } catch { }
 					return staged;
@@ -407,12 +459,17 @@ namespace EAgentX.Core
 				{
 					return Failure("tf 已返回成功，但临时文件不存在；目标文件未修改。");
 				}
+				cancellationToken.ThrowIfCancellationRequested();
 				AtomicReplace(temp, full);
 				staged.Command = "tf_write overwrite " + full;
 				staged.Output = staged.Output.Replace(temp, full);
 				if (staged.Output.StartsWith("OK append ", StringComparison.Ordinal))
 					staged.Output = "OK overwrite " + staged.Output.Substring("OK append ".Length);
 				return staged;
+			}
+			catch (OperationCanceledException)
+			{
+				return Cancelled("tf_write 覆盖操作已取消；临时文件已清理，原目标文件未提交修改。");
 			}
 			catch (Exception ex)
 			{
@@ -523,12 +580,13 @@ namespace EAgentX.Core
 				throw new IOException("安装新文件失败：MoveFileExW=" + Marshal.GetLastWin32Error());
 		}
 
-		private static SafeFileHandle AcquireTargetLock(string lockPath, int timeoutMs)
+		private static SafeFileHandle AcquireTargetLock(string lockPath, int timeoutMs, CancellationToken cancellationToken)
 		{
 			string nativePath = ToLongPath(lockPath);
 			Stopwatch wait = Stopwatch.StartNew();
 			for (;;)
 			{
+				cancellationToken.ThrowIfCancellationRequested();
 				SafeFileHandle handle = CreateFileNative(nativePath, GenericReadWrite, 0, IntPtr.Zero,
 					OpenAlways, FileAttributeHidden | FileAttributeNormal, IntPtr.Zero);
 				if (handle != null && !handle.IsInvalid) return handle;
@@ -536,7 +594,7 @@ namespace EAgentX.Core
 				if (handle != null) handle.Dispose();
 				if ((error == ErrorSharingViolation || error == ErrorAccessDenied) && wait.ElapsedMilliseconds < timeoutMs)
 				{
-					System.Threading.Thread.Sleep(50);
+					cancellationToken.WaitHandle.WaitOne(50);
 					continue;
 				}
 				throw new IOException("无法取得 tf 目标锁：" + lockPath + "（Win32 error " + error + "）");
@@ -555,6 +613,15 @@ namespace EAgentX.Core
 		{
 			RunResult result = new RunResult();
 			result.ExitCode = -1;
+			result.Output = message;
+			return result;
+		}
+
+		private static RunResult Cancelled(string message)
+		{
+			RunResult result = new RunResult();
+			result.ExitCode = -1;
+			result.Cancelled = true;
 			result.Output = message;
 			return result;
 		}

@@ -1,6 +1,6 @@
 ﻿# EAgentX-tf 内置 tf 更新记录
 
-## 当前集成版本：tf 1.5.1（EAgentX-tf 1.0.14）
+## 当前集成版本：tf 1.5.1（EAgentX-tf 1.0.15）
 
 EAgentX-tf 当前内置 tf 与上游 `jinbilianshao99/tf` 的 **1.5.1** 源码保持同步，完整源码位于 `vendor/tf/`。本仓库不再把手工复制的旧 `tf.exe` 作为唯一来源；构建会从源码生成 Windows 可执行文件、执行 `tf --version` 校验，并更新 `assets/tf.exe`。
 

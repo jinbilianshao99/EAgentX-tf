@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
@@ -23,6 +23,14 @@ namespace EAgentX.Engines
 		private readonly HttpClient Http;
 
 		private readonly List<Dictionary<string, object>> Messages = new List<Dictionary<string, object>>();
+
+		// 保留 system + 首轮任务 + 最近若干轮工具交互，避免 API 模式历史无限增长。
+		private const int MaxHistoryMessages = 26;
+		private const int MaxHistoryChars = 180 * 1024;
+		private int HistoryCompactions;
+
+		public int CompactedExchangeCount { get { return HistoryCompactions; } }
+		public int CurrentHistoryMessageCount { get { return Messages.Count; } }
 
 		public string Name
 		{
@@ -164,74 +172,132 @@ namespace EAgentX.Engines
 
 		public async Task<string> SendAsync(string text, string[] attachments, CancellationToken ct)
 		{
-			Messages.Add(Message("user", BuildContent(text, attachments)));
-			string json = Json.Encode(new Dictionary<string, object>
+			ct.ThrowIfCancellationRequested();
+			Dictionary<string, object> userMessage = Message("user", BuildContent(text, attachments));
+			Messages.Add(userMessage);
+			bool completed = false;
+			try
 			{
-				{ "model", S.ApiModel },
-				{ "messages", Messages },
-				{ "stream", false },
-				{ "temperature", 0.3 }
-			});
-			using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, Endpoint()))
-			{
-				request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-				if (!string.IsNullOrEmpty(S.ApiKey))
+				HistoryCompactions += TrimHistory(Messages) / 2;
+				string json = Json.Encode(new Dictionary<string, object>
 				{
-					request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", S.ApiKey);
-				}
-				using (CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct))
+					{ "model", S.ApiModel },
+					{ "messages", Messages },
+					{ "stream", false },
+					{ "temperature", 0.3 }
+				});
+				using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, Endpoint()))
 				{
-					// 全局超时之外再加一层，避免用户点了停止还要等 HttpClient 自己的超时
-					linked.CancelAfter(TimeSpan.FromSeconds(S.ReplyTimeoutSec));
-					HttpResponseMessage response;
-					try
+					request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+					if (!string.IsNullOrEmpty(S.ApiKey))
 					{
-						response = await Http.SendAsync(request, linked.Token);
+						request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", S.ApiKey);
 					}
-					catch (OperationCanceledException)
+					using (CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(ct))
 					{
-						// 用户点了「停止」和真的超时要分开报，否则会被误认为网络问题
-						if (ct.IsCancellationRequested)
+						linked.CancelAfter(TimeSpan.FromSeconds(S.ReplyTimeoutSec));
+						HttpResponseMessage response;
+						try
 						{
-							throw;
+							response = await Http.SendAsync(request, linked.Token);
 						}
-						throw new TimeoutException("API 请求超时（" + S.ReplyTimeoutSec + " 秒）。");
-					}
-					using (response)
-					{
-						string body = await response.Content.ReadAsStringAsync();
-						if (!response.IsSuccessStatusCode)
+						catch (OperationCanceledException)
 						{
-							string detail = ((body == null) ? "" : body.Trim());
-							if (detail.Length > 500)
+							if (ct.IsCancellationRequested) throw;
+							throw new TimeoutException("API 请求超时（" + S.ReplyTimeoutSec + " 秒）。");
+						}
+						using (response)
+						{
+							string body = await response.Content.ReadAsStringAsync();
+							ct.ThrowIfCancellationRequested();
+							if (!response.IsSuccessStatusCode)
 							{
-								detail = detail.Substring(0, 500);
+								string detail = (body ?? "").Trim();
+								if (detail.Length > 500) detail = detail.Substring(0, 500);
+								throw new Exception(string.Concat("API 返回 ", (int)response.StatusCode, " ", response.StatusCode, ": ", detail));
 							}
-							throw new Exception(string.Concat("API 返回 ", (int)response.StatusCode, " ", response.StatusCode, ": ", detail));
+							Dictionary<string, object> root = Json.Obj(Json.Decode(body));
+							List<object> choices = Json.List(Json.Get(root, "choices"));
+							if (choices == null || choices.Count == 0) throw new Exception("API 响应里没有 choices: " + Truncate(body));
+							Dictionary<string, object> choice = Json.Obj(choices[0]);
+							Dictionary<string, object> message = Json.Obj(Json.Get(choice, "message"));
+							string content = Json.GetStr(message, "content");
+							if (string.IsNullOrEmpty(content)) content = Json.GetStr(message, "reasoning_content");
+							if (content == null) content = "";
+							Messages.Add(Message("assistant", content));
+							// 在下一次请求构造前裁剪；此处保留刚完成的 user/assistant 对。
+							completed = true;
+							return content;
 						}
-						Dictionary<string, object> root = Json.Obj(Json.Decode(body));
-						List<object> choices = Json.List(Json.Get(root, "choices"));
-						if (choices == null || choices.Count == 0)
-						{
-							throw new Exception("API 响应里没有 choices: " + Truncate(body));
-						}
-						Dictionary<string, object> choice = Json.Obj(choices[0]);
-						Dictionary<string, object> message = Json.Obj(Json.Get(choice, "message"));
-						string content = Json.GetStr(message, "content");
-						if (string.IsNullOrEmpty(content))
-						{
-							// 推理模型有时只给 reasoning_content
-							content = Json.GetStr(message, "reasoning_content");
-						}
-						if (content == null)
-						{
-							content = "";
-						}
-						Messages.Add(Message("assistant", content));
-						return content;
 					}
 				}
 			}
+			finally
+			{
+				if (!completed)
+				{
+					// 请求失败/超时/取消时回滚本次 user 消息，避免下次发送重复的孤立请求。
+					int index = Messages.IndexOf(userMessage);
+					if (index >= 0)
+					{
+						Messages.RemoveAt(index);
+						if (index < Messages.Count && string.Equals(Json.GetStr(Messages[index], "role"), "assistant", StringComparison.OrdinalIgnoreCase))
+							Messages.RemoveAt(index);
+					}
+				}
+			}
+		}
+
+		/// <summary>
+		/// 修剪最早的完整交互对。始终保留 system 和用户最初任务，避免长会话增长到超过模型上下文。
+		/// 返回移除的消息数；在构造下一次请求时调用，当前 user 消息始终保留。
+		/// </summary>
+		internal static int TrimHistory(List<Dictionary<string, object>> messages)
+		{
+			if (messages == null || messages.Count <= 3) return 0;
+			int removed = 0;
+			while (messages.Count > 4 && (messages.Count > MaxHistoryMessages || EstimateHistoryChars(messages) > MaxHistoryChars))
+			{
+				// [system, 初始任务, assistant, user, assistant, user, ...]
+				// 删除初始任务之后最早的一组 assistant/user，保留最近上下文。
+				messages.RemoveAt(2);
+				if (messages.Count > 2) messages.RemoveAt(2);
+				removed += 2;
+			}
+			return removed;
+		}
+
+		private static int EstimateHistoryChars(List<Dictionary<string, object>> messages)
+		{
+			long total = 0;
+			for (int i = 0; i < messages.Count; i++)
+			{
+				object content = Json.Get(messages[i], "content");
+				total += EstimateContentChars(content);
+				if (total > int.MaxValue) return int.MaxValue;
+			}
+			return (int)total;
+		}
+
+		private static int EstimateContentChars(object content)
+		{
+			string text = content as string;
+			if (text != null) return text.Length;
+			IList<object> parts = content as IList<object>;
+			if (parts == null) return 0;
+			long total = 0;
+			for (int i = 0; i < parts.Count; i++)
+			{
+				Dictionary<string, object> part = parts[i] as Dictionary<string, object>;
+				if (part == null) continue;
+				string partText = Json.GetStr(part, "text");
+				if (partText != null) total += partText.Length;
+				Dictionary<string, object> image = Json.Obj(Json.Get(part, "image_url"));
+				string url = Json.GetStr(image, "url");
+				if (url != null) total += url.Length;
+				if (total > int.MaxValue) return int.MaxValue;
+			}
+			return (int)total;
 		}
 
 		private static string Truncate(string text)
